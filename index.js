@@ -125,9 +125,7 @@ function MLLPServer(host, port, encoding, logger) {
             var ackData = rawAckData
                 .toString() // Buffer -> String
                 .replace(VT, '')
-                .split('\r')[1] // Ack data
-                .replace(FS, '')
-                .replace(CR, '');
+                .replace(FS, '');
 
             callback(null, ackData);
             _terminate();
