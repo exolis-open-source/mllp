@@ -38,6 +38,7 @@ function MLLPServer(host, port, encoding, logger) {
     this.message = '';
     var HOST = host || '127.0.0.1';
     var PORT = port || 6969;
+    var ENCODING = encoding || 'utf8';
     logger = logger || console.log;
 
     var Server = net.createServer(function (sock) {
@@ -45,7 +46,7 @@ function MLLPServer(host, port, encoding, logger) {
         logger('CONNECTED: ' + sock.remoteAddress + ':' + sock.remotePort);
         if (encoding) {
             sock.setEncoding(encoding);
-            logger('ENCODING: ' + encoding);
+            logger('ENCODING: ' + ENCODING);
         }
 
         function ackn(data, ack_type) {
@@ -92,7 +93,7 @@ function MLLPServer(host, port, encoding, logger) {
                     message: self.message,
                     callback: function (ack_type) {
                         var ack = ackn(data2, ack_type);
-                        sock.write(VT + ack + FS + CR);
+                        sock.write(VT + ack + FS + CR, ENCODING);
                     }
                 });
             }
@@ -111,7 +112,7 @@ function MLLPServer(host, port, encoding, logger) {
             port: receivingPort
         }, function () {
             logger('Sending data to ' + receivingHost + ':' + receivingPort);
-            sendingClient.write(VT + hl7Data + FS + CR);
+            sendingClient.write(VT + hl7Data + FS + CR, ENCODING);
         });
 
         var _terminate = function () {
