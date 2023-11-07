@@ -98,6 +98,10 @@ function MLLPServer(host, port, encoding, logger) {
                 });
             }
 
+        });        
+
+        sock.on('error', function (error) {
+            logger('ERROR: ' + sock.remoteAddress + ' ' + sock.remotePort + ' - ' + error.message);
         });
 
         sock.on('close', function (data) {
