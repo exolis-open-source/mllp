@@ -14,12 +14,13 @@ var CR = String.fromCharCode(0x0d);
  * @constructor MLLPServer
  * @param {string} host a resolvable hostname or IP Address
  * @param {integer} port a valid free port for the server to listen on.
- * @param {object} logger
+ * @param {string} encoding encoding to use (default: utf8)
+ * @param {function} logger logger function
  *
  * @fires MLLPServer#hl7
  *
  * @example
- * var server = new MLLPServer('hl7server.mydomain', 3333, console.log);
+ * var server = new MLLPServer('hl7server.mydomain', 3333, 'utf8', console.log);
  *
  * server.on('hl7', function(message) {
  *  console.log("Message: " + message);
@@ -35,7 +36,6 @@ var CR = String.fromCharCode(0x0d);
 function MLLPServer(host, port, encoding, logger) {
 
     var self = this;
-    this.message = '';
     var HOST = host || '127.0.0.1';
     var PORT = port || 6969;
     var ENCODING = encoding || 'utf8';
@@ -44,10 +44,22 @@ function MLLPServer(host, port, encoding, logger) {
     var Server = net.createServer(function (sock) {
 
         logger('CONNECTED: ' + sock.remoteAddress + ':' + sock.remotePort);
+
+        // entre toutes les connexions simultanées ce qui causait des corruptions)
+        var socketBuffer = '';
+
         if (encoding) {
-            sock.setEncoding(encoding);
+            sock.setEncoding(ENCODING);
             logger('ENCODING: ' + ENCODING);
         }
+
+        // Timeout élevé pour les gros messages (ex: ORU avec PDF en Base64)
+        sock.setTimeout(120000);
+
+        sock.on('timeout', function () {
+            logger('TIMEOUT: ' + sock.remoteAddress + ':' + sock.remotePort + ' - buffer size: ' + socketBuffer.length);
+            sock.destroy();
+        });
 
         function ackn(data, ack_type) {
             //get message ID
@@ -68,44 +80,59 @@ function MLLPServer(host, port, encoding, logger) {
         }
 
         sock.on('data', function (data) {
-            data = data.toString();
-            //strip separators
-            logger("DATA:\nfrom " + sock.remoteAddress + ':\n' + data.split("\r").join("\n"));
 
-            if (data.indexOf(VT) > -1) {
-                self.message = '';
+            socketBuffer += data.toString(ENCODING);
+
+            // dans quel chunk il arrive
+            var vtIndex = socketBuffer.indexOf(VT);
+            if (vtIndex > -1) {
+                socketBuffer = socketBuffer.slice(vtIndex + 1);
             }
 
-            self.message += data.replace(VT, '');
+            logger('DATA:\nfrom ' + sock.remoteAddress + ' buffer size: ' + socketBuffer.length);
 
-            if (data.indexOf(FS + CR) > -1) {
-                self.message = self.message.replace(FS + CR, '');
-                var data2 = hl7.parseString(self.message);
-                logger("Message:\r\n" + self.message + "\r\n\r\n");
-                /**
-                 * MLLP HL7 Event. Fired when a HL7 Message is received.
-                 * @event MLLPServer#hl7
-                 * @type {string}
-                 * @property {string} message string containing the HL7 Message (see example below)
-                 * @example MSH|^~\&|XXXX|C|SOMELAB|SOMELAB|20080511103530||ORU^R01|Q335939501T337311002|P|2.3|||
-                 */
-                self.emit('hl7', {
-                    message: self.message,
-                    callback: function (ack_type) {
-                        var ack = ackn(data2, ack_type);
-                        sock.write(VT + ack + FS + CR, ENCODING);
-                    }
-                });
+            // dans le chunk courant uniquement — sur les gros messages (128Mo+)
+            // FS et CR peuvent arriver dans deux chunks TCP distincts
+            var endIndex = socketBuffer.indexOf(FS + CR);
+            if (endIndex === -1) {
+                // Trame incomplète, on attend le prochain chunk
+                return;
             }
 
-        });        
+            // Trame complète reçue
+            var message = socketBuffer.slice(0, endIndex);
+            // Reset du buffer pour un éventuel message suivant sur la même connexion
+            socketBuffer = socketBuffer.slice(endIndex + 2);
+
+            var data2 = hl7.parseString(message);
+
+            logger('Message complet reçu, taille: ' + message.length);
+
+            /**
+             * MLLP HL7 Event. Fired when a HL7 Message is received.
+             * @event MLLPServer#hl7
+             * @type {object}
+             * @property {string} message string containing the HL7 Message
+             * @property {function} callback function to send ACK back
+             */
+            self.emit('hl7', {
+                message: message,
+                callback: function (ack_type) {
+                    var ack = ackn(data2, ack_type);
+                    sock.write(VT + ack + FS + CR, ENCODING);
+                    logger('ACK: ' + ack_type + ' envoyé à ' + sock.remoteAddress);
+                }
+            });
+        });
 
         sock.on('error', function (error) {
             logger('ERROR: ' + sock.remoteAddress + ' ' + sock.remotePort + ' - ' + error.message);
         });
 
-        sock.on('close', function (data) {
+        sock.on('close', function () {
             logger('CLOSED: ' + sock.remoteAddress + ' ' + sock.remotePort);
+            // Libération mémoire
+            socketBuffer = '';
         });
 
     });
@@ -128,7 +155,7 @@ function MLLPServer(host, port, encoding, logger) {
             logger(receivingHost + ':' + receivingPort + ' ACKED data');
 
             var ackData = rawAckData
-                .toString() // Buffer -> String
+                .toString()
                 .replace(VT, '')
                 .replace(FS, '');
 
